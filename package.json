@@ -1,0 +1,29 @@
+{
+  "name": "wgs-multiplayer-fps",
+  "version": "1.0.0",
+  "description": "2-Player Multiplayer Raycasting FPS using WebSockets",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "start-browser": "node start.js",
+    "dev": "nodemon server.js"
+  },
+  "keywords": [
+    "fps",
+    "raycasting",
+    "multiplayer",
+    "websocket",
+    "game"
+  ],
+  "author": "WGS",
+  "license": "MIT",
+  "dependencies": {
+    "ws": "^8.14.2"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.1"
+  },
+  "engines": {
+    "node": ">=14.0.0"
+  }
+}

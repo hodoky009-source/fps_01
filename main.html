@@ -1,0 +1,64 @@
+<!doctype html>
+<html>
+    
+    <head>
+        <meta charset="utf-8">
+        <title>WGS - 2 Player Multiplayer FPS</title>
+
+        <script src="src/gladiator.js"></script>
+        <script src="js/stfp-lib.js"></script>
+        <script src="js/stfp-network-ajax.js"></script>
+        <script src="js/stfp-multiplayer.js"></script>
+
+        <style>
+
+            body {
+                margin: 0;
+                padding: 0;
+                background: black;
+            }
+
+            .ge-mainscreen {
+                border: solid 1px gray;
+                display: inline-block;
+            }        
+
+            .ge-minimap {
+                display: inline-block;
+                margin-left: 10px;
+                vertical-align: top;
+            }
+
+            .ge-minimap canvas {
+                border: solid 1px gray;
+            }
+
+            #debug {
+                position: absolute;
+                top: 10px;
+                left: 10px;
+                color: lime;
+                font-family: monospace;
+                font-size: 12px;
+                z-index: 5;
+            }
+
+        </style>
+
+    </head>
+    
+    <body onload="stfp.main.init()">
+    
+        <div class="ge-debug" id="debug"></div>
+        <canvas class="ge-mainscreen" id="screen"></canvas>    
+        <div class="ge-minimap" id="minimap"></div>
+        
+        <script>
+            // Ensure stfp_network is available
+            if (typeof stfp_network === 'undefined') {
+                window.stfp_network = { client: {} };
+            }
+        </script>
+
+    </body>
+</html>

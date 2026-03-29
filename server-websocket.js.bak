@@ -1,0 +1,488 @@
+#!/usr/bin/env node
+/**
+ * WGS Multiplayer FPS Server
+ * WebSocket server for 2-player match management
+ * Handles position sync, shooting, health, and match lifecycle
+ */
+
+const WebSocket = require('ws');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const PORT = process.env.PORT || 8080;
+
+// Create HTTP server for static files
+const server = http.createServer((req, res) => {
+    // Parse request - use __dirname to get absolute path
+    let filePath = path.join(__dirname, req.url);
+    if (req.url === '/' || req.url === '') {
+        filePath = path.join(__dirname, 'main.html');
+    }
+    
+    // Get file extension
+    const extname = String(path.extname(filePath)).toLowerCase();
+    const contentTypeMap = {
+        '.html': 'text/html',
+        '.js': 'text/javascript',
+        '.css': 'text/css',
+        '.json': 'application/json',
+        '.png': 'image/png',
+        '.jpg': 'image/jpg',
+        '.gif': 'image/gif',
+        '.svg': 'image/svg+xml',
+        '.wav': 'audio/wav',
+        '.ogg': 'audio/ogg',
+        '.mp3': 'audio/mpeg'
+    };
+    
+    const contentType = contentTypeMap[extname] || 'application/octet-stream';
+    
+    // Check if path is a directory
+    fs.stat(filePath, (statError, stats) => {
+        if (statError) {
+            if (statError.code === 'ENOENT') {
+                res.writeHead(404, { 'Content-Type': 'text/html' });
+                res.end('<h1>404 - Not Found</h1>', 'utf-8');
+            } else {
+                res.writeHead(500);
+                res.end('Sorry, check with the site admin for error: ' + statError.code + ' ..\n');
+            }
+            return;
+        }
+        
+        // If it's a directory, don't serve it
+        if (stats.isDirectory()) {
+            res.writeHead(404, { 'Content-Type': 'text/html' });
+            res.end('<h1>404 - Not Found</h1>', 'utf-8');
+            return;
+        }
+        
+        // Try to serve the file
+        fs.readFile(filePath, (error, content) => {
+            if (error) {
+                if (error.code === 'ENOENT') {
+                    res.writeHead(404, { 'Content-Type': 'text/html' });
+                    res.end('<h1>404 - Not Found</h1>', 'utf-8');
+                } else {
+                    res.writeHead(500);
+                    res.end('Sorry, check with the site admin for error: ' + error.code + ' ..\n');
+                }
+            } else {
+                res.writeHead(200, { 'Content-Type': contentType });
+                res.end(content, 'utf-8');
+            }
+        });
+    });
+});
+
+// Create WebSocket server
+const wss = new WebSocket.Server({ server });
+
+// Game constants
+const GAME_CONFIG = {
+    MAX_PLAYERS_PER_ROOM: 2,
+    PLAYER_SPEED: 0.2,  // Increased from 0.05 for faster movement (4 units/sec at 60Hz)
+    PLAYER_ROT_SPEED: 0.1,
+    INITIAL_HEALTH: 100,
+    SHOT_DAMAGE: 10,
+    SYNC_RATE: 16,  // ms between broadcasts (60 Hz for real-time sync)
+    PLAYER_TIMEOUT: 5000 // ms before removing inactive player
+};
+
+// Room management
+const rooms = new Map(); // roomId -> { players: [], gameState: {} }
+let gameMode = 'multiplayer'; // or 'singleplayer' for testing
+
+/**
+ * Generate unique IDs
+ */
+function generateId() {
+    return Math.random().toString(36).substr(2, 9);
+}
+
+/**
+ * Find or create a room with space
+ */
+function findOrCreateRoom() {
+    for (const [roomId, room] of rooms.entries()) {
+        if (room.players.length < GAME_CONFIG.MAX_PLAYERS_PER_ROOM && !room.gameActive) {
+            return roomId;
+        }
+    }
+    const newRoomId = generateId();
+    rooms.set(newRoomId, {
+        id: newRoomId,
+        players: [],
+        gameActive: false,
+        startTime: null,
+        gameState: {}
+    });
+    return newRoomId;
+}
+
+/**
+ * Add player to room
+ */
+function addPlayerToRoom(player, roomId) {
+    const room = rooms.get(roomId);
+    if (!room) return false;
+    
+    if (room.players.length >= GAME_CONFIG.MAX_PLAYERS_PER_ROOM) {
+        return false;
+    }
+    
+    player.roomId = roomId;
+    player.playerNumber = room.players.length + 1;
+    room.players.push(player);
+    
+    // Assign starting position based on player number
+    if (player.playerNumber === 1) {
+        player.x = 3;
+        player.y = 3;
+        player.rot = 0;
+    } else {
+        player.x = 25;
+        player.y = 10;
+        player.rot = Math.PI;
+    }
+    
+    player.health = GAME_CONFIG.INITIAL_HEALTH;
+    player.alive = true;
+    player.ammo = 999;
+    player.kills = 0;
+    player.deaths = 0;
+    player.lastUpdate = Date.now();
+    
+    console.log(`[Room ${roomId}] Player ${player.playerNumber} joined (${player.id})`);
+    
+    // If room now has 2 players, start the game
+    if (room.players.length === GAME_CONFIG.MAX_PLAYERS_PER_ROOM) {
+        startGame(roomId);
+    }
+    
+    return true;
+}
+
+/**
+ * Start game in room
+ */
+function startGame(roomId) {
+    const room = rooms.get(roomId);
+    if (!room) return;
+    
+    room.gameActive = true;
+    room.startTime = Date.now();
+    
+    console.log(`[Room ${roomId}] Game started with ${room.players.length} players`);
+    
+    // Notify all players
+    broadcastToRoom(roomId, {
+        type: 'GAME_START',
+        map: getMapData(),
+        playerId: null,
+        players: room.players.map(p => ({
+            id: p.id,
+            playerNumber: p.playerNumber,
+            x: p.x,
+            y: p.y,
+            rot: p.rot,
+            health: p.health,
+            alive: p.alive
+        }))
+    });
+    
+    // Start sync loop for this room
+    syncGameState(roomId);
+}
+
+/**
+ * Get map data (from stfp-scenes.js scene map1)
+ */
+function getMapData() {
+    return [
+        [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5],
+        [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+        [5, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 2, 1, 2, 1, 0, 0, 3, 0, 0, 0, 0, 5],
+        [5, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 2, 1, 2, 1, 0, 0, 3, 0, 0, 0, 0, 5],
+        [5, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 5],
+        [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 0, 5],
+        [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+        [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+        [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+        [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+        [5, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+        [5, 0, 0, 1, 0, 0, 0, 0, 1, 2, 1, 2, 1, 2, 1, 2, 1, 0, 0, 1, 2, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 5],
+        [5, 0, 0, 1, 0, 0, 0, 0, 1, 2, 1, 2, 1, 2, 1, 2, 1, 0, 0, 1, 2, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 5],
+        [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+        [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]
+    ];
+}
+
+/**
+ * Broadcast message to all players in room
+ */
+function broadcastToRoom(roomId, message) {
+    const room = rooms.get(roomId);
+    if (!room) return;
+    
+    const msg = JSON.stringify(message);
+    room.players.forEach(player => {
+        if (player.ws.readyState === WebSocket.OPEN) {
+            player.ws.send(msg);
+        }
+    });
+}
+
+/**
+ * Sync game state periodically
+ */
+function syncGameState(roomId) {
+    const room = rooms.get(roomId);
+    if (!room || !room.gameActive) return;
+    
+    const syncInterval = setInterval(() => {
+        if (!room.gameActive || room.players.length < GAME_CONFIG.MAX_PLAYERS_PER_ROOM) {
+            clearInterval(syncInterval);
+            return;
+        }
+        
+        // Send state to each player (even if they're dead/respawning)
+        room.players.forEach(player => {
+            const otherPlayer = room.players.find(p => p.id !== player.id);
+            if (otherPlayer && player.ws.readyState === WebSocket.OPEN) {
+                player.ws.send(JSON.stringify({
+                    type: 'STATE_UPDATE',
+                    opponent: {
+                        id: otherPlayer.id,
+                        playerNumber: otherPlayer.playerNumber,
+                        x: otherPlayer.x,
+                        y: otherPlayer.y,
+                        rot: otherPlayer.rot,
+                        health: otherPlayer.health,
+                        alive: otherPlayer.alive
+                    }
+                }));
+            }
+        });
+    }, GAME_CONFIG.SYNC_RATE);
+}
+
+/**
+ * Handle player movement
+ */
+function updatePlayerMovement(player, data) {
+    // Update rotation directly from client (mouse look)
+    if (data.rot !== undefined) {
+        player.rot = data.rot;
+    }
+    
+    // Update position (simple movement)
+    if (data.speed !== undefined) {
+        const moveStep = data.speed * GAME_CONFIG.PLAYER_SPEED;
+        const strafeStep = (data.strafe || 0) * GAME_CONFIG.PLAYER_SPEED;
+        
+        let newX = player.x + Math.cos(player.rot) * moveStep;
+        let newY = player.y + Math.sin(player.rot) * moveStep;
+        
+        // Add strafe
+        newX -= Math.sin(player.rot) * strafeStep;
+        newY += Math.cos(player.rot) * strafeStep;
+        
+        // Collision check with player radius (0.3 units)
+        const map = getMapData();
+        const PLAYER_RADIUS = 0.3;
+        const checkX = Math.floor(newX);
+        const checkY = Math.floor(newY);
+        
+        // Check if new position is walkable (has room for player radius)
+        let canMove = true;
+        if (checkX <= 0 || checkX >= map[0].length - 1 || 
+            checkY <= 0 || checkY >= map.length - 1) {
+            canMove = false; // Out of bounds
+        } else if (map[checkY][checkX] !== 0) {
+            canMove = false; // Wall or obstacle
+        }
+        
+        if (canMove) {
+            player.x = newX;
+            player.y = newY;
+        } else if (data.speed !== 0 || data.strafe !== 0) {
+            // Log collision for debugging
+            console.log(`[Room ${player.roomId}] 🚫 Player ${player.playerNumber} blocked at (${newX.toFixed(2)}, ${newY.toFixed(2)})`);
+        }
+    }
+    
+    player.lastUpdate = Date.now();
+}
+
+/**
+ * Handle player shooting
+ */
+function handleShot(player, data) {
+    const room = rooms.get(player.roomId);
+    if (!room) return;
+    
+    const opponent = room.players.find(p => p.id !== player.id);
+    if (!opponent || !opponent.alive) return;
+    
+    // Distance-based hit detection
+    const dx = opponent.x - player.x;
+    const dy = opponent.y - player.y;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    
+    // Angle to opponent
+    const angleToOpponent = Math.atan2(dy, dx);
+    const angleDiff = Math.abs(player.rot - angleToOpponent);
+    
+    // Normalize angle difference to [0, PI]
+    let normalizedAngleDiff = angleDiff;
+    if (normalizedAngleDiff > Math.PI) {
+        normalizedAngleDiff = Math.PI * 2 - normalizedAngleDiff;
+    }
+    
+    // Hit chance: 80% base + distance/angle modifiers (capped at 0-100%)
+    const hitChance = Math.max(0.1, Math.min(1.0, 0.8 - (distance / 20) - (normalizedAngleDiff / (Math.PI / 2))));
+    const random = Math.random();
+    
+    console.log(`[Room ${player.roomId}] Player ${player.playerNumber} shoots. Distance: ${distance.toFixed(2)}, AngleDiff: ${normalizedAngleDiff.toFixed(4)}, HitChance: ${(hitChance * 100).toFixed(1)}%, Random: ${(random * 100).toFixed(1)}%`);
+    
+    if (random < hitChance) {
+        opponent.health -= GAME_CONFIG.SHOT_DAMAGE;
+        
+        console.log(`[Room ${player.roomId}] ✅ HIT! Player ${player.playerNumber} hit Player ${opponent.playerNumber}. Health: ${opponent.health}`);
+        
+        if (opponent.health <= 0) {
+            opponent.health = 0;
+            opponent.alive = false;
+            player.kills++;
+            opponent.deaths++;
+            
+            console.log(`[Room ${player.roomId}] 💀 Player ${opponent.playerNumber} died!`);
+            
+            // Broadcast death
+            broadcastToRoom(player.roomId, {
+                type: 'PLAYER_DIED',
+                playerId: opponent.id,
+                killer: player.id
+            });
+            
+            // Schedule respawn
+            setTimeout(() => {
+                opponent.alive = true;
+                opponent.health = GAME_CONFIG.INITIAL_HEALTH;
+                if (opponent.playerNumber === 1) {
+                    opponent.x = 3;
+                    opponent.y = 3;
+                } else {
+                    opponent.x = 25;
+                    opponent.y = 10;
+                }
+                
+                broadcastToRoom(player.roomId, {
+                    type: 'PLAYER_RESPAWNED',
+                    playerId: opponent.id,
+                    x: opponent.x,
+                    y: opponent.y
+                });
+            }, 3000);
+        }
+        
+        // Broadcast hit
+        broadcastToRoom(player.roomId, {
+            type: 'HIT',
+            targetId: opponent.id,
+            health: opponent.health
+        });
+    }
+}
+
+/**
+ * WebSocket connection handler
+ */
+wss.on('connection', (ws) => {
+    console.log('[Server] New connection attempt');
+    
+    const player = {
+        id: generateId(),
+        ws: ws,
+        roomId: null,
+        playerNumber: null,
+        x: 0,
+        y: 0,
+        rot: 0,
+        health: GAME_CONFIG.INITIAL_HEALTH,
+        alive: true,
+        ammo: 999,
+        kills: 0,
+        deaths: 0,
+        lastUpdate: Date.now()
+    };
+    
+    // Find or create room and add player
+    const roomId = findOrCreateRoom();
+    if (!addPlayerToRoom(player, roomId)) {
+        ws.send(JSON.stringify({ type: 'ERROR', message: 'Failed to join room' }));
+        ws.close();
+        return;
+    }
+    
+    // Send welcome message
+    ws.send(JSON.stringify({
+        type: 'WELCOME',
+        playerId: player.id,
+        playerNumber: player.playerNumber,
+        roomId: roomId
+    }));
+    
+    // Message handler
+    ws.on('message', (message) => {
+        try {
+            const data = JSON.parse(message);
+            player.lastUpdate = Date.now();
+            
+            switch (data.type) {
+                case 'MOVE':
+                    updatePlayerMovement(player, data);
+                    break;
+                case 'SHOOT':
+                    handleShot(player, data);
+                    break;
+                case 'PING':
+                    ws.send(JSON.stringify({ type: 'PONG' }));
+                    break;
+            }
+        } catch (e) {
+            console.error('[Server] Message parse error:', e);
+        }
+    });
+    
+    // Disconnection handler
+    ws.on('close', () => {
+        const room = rooms.get(player.roomId);
+        if (room) {
+            const idx = room.players.indexOf(player);
+            if (idx > -1) {
+                room.players.splice(idx, 1);
+                console.log(`[Room ${player.roomId}] Player ${player.playerNumber} disconnected`);
+            }
+            
+            if (room.players.length === 0) {
+                rooms.delete(player.roomId);
+                console.log(`[Server] Room ${player.roomId} deleted (empty)`);
+            }
+        }
+    });
+    
+    // Error handler
+    ws.on('error', (error) => {
+        console.error('[Server] WebSocket error:', error);
+    });
+});
+
+// Start server
+server.listen(PORT, () => {
+    console.log(`\n🎮 WGS Multiplayer FPS Server`);
+    console.log(`📡 WebSocket listening on ws://localhost:${PORT}`);
+    console.log(`🕹️  Open http://localhost:${PORT} in two browser tabs to play!\n`);
+});

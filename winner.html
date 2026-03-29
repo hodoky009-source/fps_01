@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Victory - WGS FPS</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: Arial, sans-serif;
+            color: white;
+        }
+
+        .container {
+            text-align: center;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 60px 40px;
+            border-radius: 10px;
+            border: 3px solid #FFD700;
+            max-width: 500px;
+            animation: glow 2s infinite alternate;
+        }
+
+        @keyframes glow {
+            from {
+                box-shadow: 0 0 10px #FFD700;
+            }
+            to {
+                box-shadow: 0 0 20px #FFD700, 0 0 30px #FFD700;
+            }
+        }
+
+        h1 {
+            font-size: 56px;
+            color: #FFD700;
+            margin: 0 0 20px 0;
+            text-shadow: 0 0 10px #FFD700, 0 0 20px #FFA500;
+        }
+
+        .trophy {
+            font-size: 80px;
+            margin: 20px 0;
+            animation: bounce 1s infinite;
+        }
+
+        @keyframes bounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-20px); }
+        }
+
+        .stats {
+            margin: 30px 0;
+            font-size: 18px;
+            color: #FFD700;
+        }
+
+        .stat-item {
+            margin: 10px 0;
+        }
+
+        .info {
+            margin: 20px 0;
+            font-size: 14px;
+            color: #aaa;
+            font-family: monospace;
+        }
+
+        .buttons {
+            margin-top: 40px;
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+        }
+
+        button {
+            padding: 12px 30px;
+            font-size: 16px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        .btn-play-again {
+            background: #4CAF50;
+            color: white;
+        }
+
+        .btn-play-again:hover {
+            background: #45a049;
+            transform: scale(1.05);
+        }
+
+        .btn-quit {
+            background: #f44336;
+            color: white;
+        }
+
+        .btn-quit:hover {
+            background: #da190b;
+            transform: scale(1.05);
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🏆 YOU WIN! 🏆</h1>
+        <div class="trophy">🏆</div>
+        
+        <div class="stats">
+            <div class="stat-item">Congratulations on your victory!</div>
+            <div class="stat-item" id="stats-display">You defeated your opponent!</div>
+        </div>
+
+        <div class="info">
+            <p>Player ID: <span id="playerId">-</span></p>
+            <p>Game ID: <span id="gameId">-</span></p>
+        </div>
+
+        <div class="buttons">
+            <button class="btn-play-again" onclick="playAgain()">🔄 Play Again</button>
+            <button class="btn-quit" onclick="quit()">❌ Main Menu</button>
+        </div>
+    </div>
+
+    <script>
+        // Get URL parameters
+        const urlParams = new URLSearchParams(window.location.search);
+        const playerId = urlParams.get('playerId');
+        const gameId = urlParams.get('gameId');
+
+        document.getElementById('playerId').textContent = playerId || 'Unknown';
+        document.getElementById('gameId').textContent = gameId || 'Unknown';
+
+        function playAgain() {
+            window.location.href = '/';
+        }
+
+        function quit() {
+            // User dapat customize endpoint ini sesuai kebutuhan
+            window.location.href = '/';
+        }
+    </script>
+</body>
+</html>
